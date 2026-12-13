@@ -588,3 +588,24 @@ Context:
 tool=Google Antigravity
 model=Gemini 4 Hydrogen (XHigh; exact internal model ID unavailable)
 branch=main; worktree=/Users/kaif/Desktop/HackerRank/hackerrank-orchestrate-december26 (main); parent_agent=none; files=code/env.py, code/main.py, code/agents/__init__.py, code/agents/main_agent.py, code/agents/prompts.py, code/evaluation/__init__.py, code/evaluation/deterministic_checks.py, code/evaluation/evaluator_agent.py, code/evaluation/main.py, code/tests/test4_validation.py, code/tests/test5_evaluator.py, log.txt
+
+## [2026-12-13T16:42:23+05:30] Add independent personal bug-tracking debug_logger across pipeline
+
+User Prompt:
+Add the logger for personal use helpful for tracking the bugs 
+This is completelt independent with the logger current 
+
+Agent Response Summary:
+Created standalone `code/debug_logger.py` using Python's standard `logging` hierarchy (`orchestrate.debug`, completely independent from `EvidenceLogger`) writing millisecond-timestamped, `case_id`-tagged rotating logs to `code/logs/debug.log` with automatic API key / secret redaction, integrated across `code/agents/main_agent.py`, `code/evaluation/evaluator_agent.py`, `code/evaluation/main.py` (`--verbose`), and `code/tools/media_processor.py`, plus unit tests in `code/tests/test6_debug_logger.py`. Fixed an indentation block in `evaluator_agent.py` caught during test execution and verified all six test suites pass.
+
+Actions:
+- Created `code/debug_logger.py` providing `configure_debug_logger(...)`, `get_debug_logger(component)`, `debug_case_context(case_id)`, `reset_debug_logger()`, and `_ContextAndRedactionFilter` (attaching ContextVar `case_id` and scrubbing `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `AIza...` tokens before writing to `code/logs/debug.log`).
+- Wired `get_debug_logger(...)` and `debug_case_context` into `code/agents/main_agent.py`, `code/evaluation/evaluator_agent.py`, `code/evaluation/main.py` (`--verbose` console level control), and `code/tools/media_processor.py` without touching `code/tools/logger.py`.
+- Fixed indentation in `code/evaluation/evaluator_agent.py` inside `with debug_case_context(case_id):`.
+- Created `code/tests/test6_debug_logger.py` and ran all six suites (`test6_debug_logger.py` 2/2 OK, `test5_evaluator.py` 4/4 OK, `test4_validation.py` 4/4 OK, `test3_media.py` 5/5 OK, `test1.py`, `test2_tools.py`) plus `code/main.py --help` via `.venv/bin/python`.
+- Appended this turn to `log.txt` and verified its formatting.
+
+Context:
+tool=Google Antigravity
+model=Gemini 4 Hydrogen (XHigh; exact internal model ID unavailable)
+branch=main; worktree=/Users/kaif/Desktop/HackerRank/hackerrank-orchestrate-december26 (main); parent_agent=none; files=code/debug_logger.py, code/agents/main_agent.py, code/evaluation/evaluator_agent.py, code/evaluation/main.py, code/tools/media_processor.py, code/tests/test6_debug_logger.py, log.txt

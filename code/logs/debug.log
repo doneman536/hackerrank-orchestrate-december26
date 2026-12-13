@@ -1,0 +1,20 @@
+2026-12-13 16:42:55.016 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:180 | Starting pipeline model=gemini-4-neon enable_evaluator=True max_retries=2
+2026-12-13 16:42:55.052 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:192 | Main agent attempt=0/2 mistakes_passed=0
+2026-12-13 16:42:55.059 | DEBUG    | case_01 | orchestrate.debug.evaluator:evaluate_case_async:149 | Step 1 checks: foreign_id_count=1 step1_mistakes=['1 mistakes have been made in citing IDs that do not belong to this case or were not retrieved from tools.', 'Cannot allocate budget to placements whose secondary metric is pending, unavailable, or fails the limit.', 'Video segment metrics are relevant to the request but were not retrieved via include_video_segments=True.']
+2026-12-13 16:42:55.059 | INFO     | case_01 | orchestrate.debug.evaluator:evaluate_case_async:255 | Step 2 completed verdict=FAIL foreign_ids=1 final_mistakes=4
+2026-12-13 16:42:55.059 | WARNING  | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:224 | Evaluator FAIL on attempt=0 mistakes=['1 mistakes have been made in citing IDs that do not belong to this case or were not retrieved from tools.', 'Cannot allocate budget to placements whose secondary metric is pending, unavailable, or fails the limit.', 'Video segment metrics are relevant to the request but were not retrieved via include_video_segments=True.', 'Fix Boston allocation guardrail failure and retrieve video segments.']
+2026-12-13 16:42:55.059 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:192 | Main agent attempt=1/2 mistakes_passed=4
+2026-12-13 16:42:55.063 | DEBUG    | case_01 | orchestrate.debug.evaluator:evaluate_case_async:149 | Step 1 checks: foreign_id_count=0 step1_mistakes=[]
+2026-12-13 16:42:55.063 | INFO     | case_01 | orchestrate.debug.evaluator:evaluate_case_async:255 | Step 2 completed verdict=PASS foreign_ids=0 final_mistakes=0
+2026-12-13 16:42:55.063 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:221 | Evaluator PASS on attempt=1
+2026-12-13 16:42:55.065 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:259 | Completed case elapsed_ms=49.4 alloc_count=2 unallocated=15
+2026-12-13 16:42:55.144 | DEBUG    | case_19 | orchestrate.debug.evaluator:evaluate_case_async:149 | Step 1 checks: foreign_id_count=0 step1_mistakes=[]
+2026-12-13 16:42:55.144 | INFO     | case_19 | orchestrate.debug.evaluator:evaluate_case_async:255 | Step 2 completed verdict=FAIL foreign_ids=0 final_mistakes=1
+2026-12-13 16:42:55.147 | DEBUG    | case_19 | orchestrate.debug.evaluator:evaluate_case_async:149 | Step 1 checks: foreign_id_count=0 step1_mistakes=[]
+2026-12-13 16:42:55.147 | INFO     | case_19 | orchestrate.debug.evaluator:evaluate_case_async:255 | Step 2 completed verdict=PASS foreign_ids=0 final_mistakes=0
+2026-12-13 16:42:55.151 | DEBUG    | case_19 | orchestrate.debug.evaluator:evaluate_case_async:149 | Step 1 checks: foreign_id_count=1 step1_mistakes=['1 mistakes have been made in citing IDs that do not belong to this case or were not retrieved from tools.']
+2026-12-13 16:42:55.151 | INFO     | case_19 | orchestrate.debug.evaluator:evaluate_case_async:255 | Step 2 completed verdict=FAIL foreign_ids=1 final_mistakes=1
+2026-12-13 16:42:55.936 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:180 | Starting pipeline model=gemini-4-neon enable_evaluator=False max_retries=2
+2026-12-13 16:42:55.957 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:192 | Main agent attempt=0/0 mistakes_passed=0
+2026-12-13 16:42:55.961 | WARNING  | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:234 | Phase 4 ValidationError repair_idx=0 violations=['(ad_13, scope_110) disallowed: secondary guardrail failed/unconfirmed (status=confirmed, meets_limit=False)']
+2026-12-13 16:42:55.963 | INFO     | case_01 | orchestrate.debug.main_agent:run_case_pipeline_async:259 | Completed case elapsed_ms=26.8 alloc_count=2 unallocated=15

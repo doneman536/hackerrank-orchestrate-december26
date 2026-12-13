@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 from pathlib import Path
 import sys
 from typing import Any
@@ -14,6 +15,7 @@ if str(CODE_DIR) not in sys.path:
 
 from agents.main_agent import run_case_pipeline_async
 from data import Data, REAL_REQUESTS_PATH, SAMPLE_REQUESTS_PATH
+from debug_logger import configure_debug_logger, get_debug_logger
 from env import load_project_env
 from evaluation.evaluator_agent import sanitize_no_score_leak
 from tools import EvidenceLogger
@@ -197,6 +199,7 @@ async def run_evaluation_pipeline_async(
 ) -> dict[str, Any]:
     """Execute Main Agent -> Two-Stage Evaluator -> Phase 4 CSV Writer + Reports."""
     load_project_env()
+    dbg = get_debug_logger("pipeline")
     Data.reset()
     data = Data(SAMPLE_REQUESTS_PATH if use_sample else REAL_REQUESTS_PATH)
     EvidenceLogger.reset()
@@ -209,10 +212,12 @@ async def run_evaluation_pipeline_async(
     else:
         target_ids = req_ids
 
+    dbg.info("Starting evaluation pipeline count=%d use_sample=%s", len(target_ids), use_sample)
     csv_rows: list[dict[str, Any]] = []
     eval_results: list[dict[str, Any]] = []
 
-    for cid in target_ids:
+    for idx, cid in enumerate(target_ids, start=1):
+        dbg.info("Processing [%d/%d] %s", idx, len(target_ids), cid)
         outcome = await run_case_pipeline_async(
             cid,
             model=agent_model,
@@ -259,7 +264,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--case", action="append", dest="case_ids", help="Run specific case_id(s)")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of requests processed")
     parser.add_argument("--max-retries", type=int, default=2, help="Evaluator retry budget per case (default 2)")
+    parser.add_argument("--verbose", action="store_true", help="Print INFO/DEBUG debug_logger lines to console")
     args = parser.parse_args(argv)
+
+    configure_debug_logger(console_level=logging.INFO if args.verbose else logging.WARNING, force=True)
 
     summary = run_evaluation_pipeline(
         use_sample=args.sample,

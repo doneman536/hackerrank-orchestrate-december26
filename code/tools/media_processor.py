@@ -19,6 +19,9 @@ if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 
 from data import Data
+from debug_logger import get_debug_logger
+
+_dbg = get_debug_logger("media")
 
 IMAGE_MIME_BY_EXT = {
     ".jpg": "image/jpeg",
@@ -104,6 +107,7 @@ class MediaProcessor:
             check=False,
         )
         if proc.returncode != 0:
+            _dbg.error("ffprobe failed file=%s stderr=%s", video_path.name, proc.stderr.strip())
             raise MediaAnalysisError(f"ffprobe failed for {video_path.name}: {proc.stderr.strip()}")
         info = json.loads(proc.stdout)
         streams = info.get("streams", [])
@@ -315,6 +319,7 @@ class MediaProcessor:
                 extracted.append((ts_sec, is_pinned, out_img))
 
         if not extracted:
+            _dbg.error("ffmpeg extracted 0 frames for %s", media_path)
             raise MediaAnalysisError(f"Failed to extract any frames from {media_path}")
 
         raw_gray = subprocess.check_output(

@@ -21,11 +21,13 @@ CODE_DIR = Path(__file__).resolve().parents[1]
 if str(CODE_DIR) not in sys.path:
     sys.path.insert(0, str(CODE_DIR))
 
+from debug_logger import debug_case_context, get_debug_logger
 from env import estimate_call_cost_usd, load_project_env
 from evaluation.deterministic_checks import run_deterministic_checks
 from tools import EvidenceLogger
 
 DEFAULT_EVALUATOR_MODEL = "gemini-4-hydrogen"
+_dbg = get_debug_logger("evaluator")
 
 EVALUATOR_INSTRUCTION = """
 You are a strict marketing-strategy quality auditor grading the Main Agent's response for one case.
@@ -142,109 +144,133 @@ async def evaluate_case_async(
 ) -> dict[str, Any]:
     """Run two-stage (Deterministic + ADK Judge) evaluation for one case."""
     load_project_env()
-    step1 = run_deterministic_checks(case_id, agent_output, logger_logs=logger_logs)
-    ctx = step1["context"]
-
-    judge_payload = {
-        "case_id": case_id,
-        "question": ctx["question"],
-        "as_of": ctx["as_of"],
-        "decision_deadline": ctx["decision_deadline"],
-        "budget_usd": step1["usd_allocations"]["budget_usd"],
-        "objective": ctx["objective"],
-        "secondary_metric": ctx["decision_metrics"][0]["secondary"]["name"] if ctx["decision_metrics"] else "",
-        "secondary_operator": ctx["decision_metrics"][0]["secondary"]["operator"] if ctx["decision_metrics"] else "",
-        "secondary_limit_pct": ctx["decision_metrics"][0]["secondary"]["limit"] if ctx["decision_metrics"] else "",
-        "usd_allocations": step1["usd_allocations"],
-        "retrieved_tool_summary": {
-            "campaigns": step1["logger_logs"].get("campaigns", []),
-            "ab_tests": step1["logger_logs"].get("ab_tests", []),
-            "video_segment_metrics": step1["logger_logs"].get("video_segment_metrics", []),
-            "media_paths": step1["logger_logs"].get("media_paths", []),
-        },
-        "agent_output": {
-            "allocations": agent_output.get("allocations", []),
-            "creative_recommendations": agent_output.get("creative_recommendations", []),
-            "comparisons": agent_output.get("comparisons", []),
-            "rationale": agent_output.get("rationale", ""),
-        },
-        "step1_agent_mistakes": step1["agent_mistakes"],
-    }
-
-    adk_judge = evaluator_agent or build_evaluator_agent(model=model)
-    judge_model = str(getattr(adk_judge, "model", None) or model or DEFAULT_EVALUATOR_MODEL)
-
-    runner = Runner(
-        app_name="evaluator_judge_app",
-        agent=adk_judge,
-        session_service=InMemorySessionService(),
-        auto_create_session=True,
-    )
-    msg = types.Content(
-        role="user",
-        parts=[types.Part(text=json.dumps(judge_payload, ensure_ascii=False, indent=2))],
-    )
-
-    final_text: str | None = None
-    turn_start = time.perf_counter()
-    async for event in runner.run_async(
-        user_id="evaluator",
-        session_id=f"eval_{case_id}_{int(turn_start * 1000)}",
-        new_message=msg,
-    ):
-        _record_judge_usage(
-            event,
-            case_id=case_id,
-            model=judge_model,
-            latency_ms=(time.perf_counter() - turn_start) * 1000.0,
+    with debug_case_context(case_id):
+        step1 = run_deterministic_checks(case_id, agent_output, logger_logs=logger_logs)
+        _dbg.debug(
+            "Step 1 checks: foreign_id_count=%d step1_mistakes=%s",
+            step1["foreign_id_count"],
+            step1["agent_mistakes"],
         )
+        ctx = step1["context"]
+
+        judge_payload = {
+            "case_id": case_id,
+            "question": ctx["question"],
+            "as_of": ctx["as_of"],
+            "decision_deadline": ctx["decision_deadline"],
+            "budget_usd": step1["usd_allocations"]["budget_usd"],
+            "objective": ctx["objective"],
+            "secondary_metric": ctx["decision_metrics"][0]["secondary"]["name"] if ctx["decision_metrics"] else "",
+            "secondary_operator": ctx["decision_metrics"][0]["secondary"]["operator"] if ctx["decision_metrics"] else "",
+            "secondary_limit_pct": ctx["decision_metrics"][0]["secondary"]["limit"] if ctx["decision_metrics"] else "",
+            "usd_allocations": step1["usd_allocations"],
+            "retrieved_tool_summary": {
+                "campaigns": step1["logger_logs"].get("campaigns", []),
+                "ab_tests": step1["logger_logs"].get("ab_tests", []),
+                "video_segment_metrics": step1["logger_logs"].get("video_segment_metrics", []),
+                "media_paths": step1["logger_logs"].get("media_paths", []),
+            },
+            "agent_output": {
+                "allocations": agent_output.get("allocations", []),
+                "creative_recommendations": agent_output.get("creative_recommendations", []),
+                "comparisons": agent_output.get("comparisons", []),
+                "rationale": agent_output.get("rationale", ""),
+            },
+            "step1_agent_mistakes": step1["agent_mistakes"],
+        }
+
+        adk_judge = evaluator_agent or build_evaluator_agent(model=model)
+        judge_model = str(getattr(adk_judge, "model", None) or model or DEFAULT_EVALUATOR_MODEL)
+
+        runner = Runner(
+            app_name="evaluator_judge_app",
+            agent=adk_judge,
+            session_service=InMemorySessionService(),
+            auto_create_session=True,
+        )
+        msg = types.Content(
+            role="user",
+            parts=[types.Part(text=json.dumps(judge_payload, ensure_ascii=False, indent=2))],
+        )
+
+        final_text: str | None = None
         turn_start = time.perf_counter()
-        if event.is_final_response():
-            content = getattr(event, "content", None)
-            parts = getattr(content, "parts", None) if content is not None else None
-            if parts:
-                txt = "".join(p.text for p in parts if getattr(p, "text", None)).strip()
-                if txt:
-                    final_text = txt
-
-    if not final_text:
-        raise RuntimeError(f"Evaluator agent returned empty response for {case_id}")
-
-    judge = _parse_judge_json(final_text)
-
-    # Passing rule: (internal_score >= 85) and (len(step1_mistakes) == 0). Never expose internal_score!
-    step1_mistakes = list(step1["agent_mistakes"])
-    passed = (judge.internal_score >= 85) and (len(step1_mistakes) == 0)
-
-    agent_mistakes = list(step1_mistakes)
-    if not passed:
-        for corr in judge.corrections:
-            cleaned = sanitize_no_score_leak(corr)
-            if cleaned and cleaned not in agent_mistakes:
-                agent_mistakes.append(cleaned)
-        if not agent_mistakes:
-            agent_mistakes.append(
-                "Review allocation optimality, creative grounding, comparison accuracy, and sub-question completeness in rationale."
+        async for event in runner.run_async(
+            user_id="evaluator",
+            session_id=f"eval_{case_id}_{int(turn_start * 1000)}",
+            new_message=msg,
+        ):
+            if getattr(event, "error_code", None) or getattr(event, "error_message", None):
+                _dbg.error(
+                    "Evaluator ADK error code=%s message=%s",
+                    getattr(event, "error_code", None),
+                    getattr(event, "error_message", None),
+                )
+            _record_judge_usage(
+                event,
+                case_id=case_id,
+                model=judge_model,
+                latency_ms=(time.perf_counter() - turn_start) * 1000.0,
             )
+            turn_start = time.perf_counter()
+            if event.is_final_response():
+                content = getattr(event, "content", None)
+                parts = getattr(content, "parts", None) if content is not None else None
+                if parts:
+                    txt = "".join(p.text for p in parts if getattr(p, "text", None)).strip()
+                    if txt:
+                        final_text = txt
 
-    evidence_verdict = sanitize_no_score_leak(judge.evidence_verdict) or (
-        "Evidence retrieved within as_of cutoff." if step1["foreign_id_count"] == 0 else "Citation gaps detected."
-    )
-    reasoning_verdict = sanitize_no_score_leak(judge.reasoning_verdict) or "Reasoning checked against case rules."
-    decision_verdict = sanitize_no_score_leak(judge.decision_verdict) or "Allocation checked against budget and caps."
+        if not final_text:
+            _dbg.error("Evaluator agent returned empty response for %s", case_id)
+            raise RuntimeError(f"Evaluator agent returned empty response for {case_id}")
 
-    return {
-        "case_id": case_id,
-        "passed": passed,
-        "verdict": "PASS" if passed else "FAIL",
-        "foreign_id_count": step1["foreign_id_count"],
-        "agent_mistakes": agent_mistakes,
-        "evidence_verdict": evidence_verdict,
-        "reasoning_verdict": reasoning_verdict,
-        "decision_verdict": decision_verdict,
-        "request_ids": step1["request_ids"],
-        "usd_allocations": step1["usd_allocations"],
-    }
+        try:
+            judge = _parse_judge_json(final_text)
+        except Exception:
+            _dbg.exception("Failed parsing EvaluatorJudgeOutput JSON raw_preview=%r", final_text[:400])
+            raise
+
+        # Passing rule: (internal_score >= 85) and (len(step1_mistakes) == 0). Never expose internal_score!
+        step1_mistakes = list(step1["agent_mistakes"])
+        passed = (judge.internal_score >= 85) and (len(step1_mistakes) == 0)
+
+        agent_mistakes = list(step1_mistakes)
+        if not passed:
+            for corr in judge.corrections:
+                cleaned = sanitize_no_score_leak(corr)
+                if cleaned and cleaned not in agent_mistakes:
+                    agent_mistakes.append(cleaned)
+            if not agent_mistakes:
+                agent_mistakes.append(
+                    "Review allocation optimality, creative grounding, comparison accuracy, and sub-question completeness in rationale."
+                )
+
+        evidence_verdict = sanitize_no_score_leak(judge.evidence_verdict) or (
+            "Evidence retrieved within as_of cutoff." if step1["foreign_id_count"] == 0 else "Citation gaps detected."
+        )
+        reasoning_verdict = sanitize_no_score_leak(judge.reasoning_verdict) or "Reasoning checked against case rules."
+        decision_verdict = sanitize_no_score_leak(judge.decision_verdict) or "Allocation checked against budget and caps."
+
+        _dbg.info(
+            "Step 2 completed verdict=%s foreign_ids=%d final_mistakes=%d",
+            "PASS" if passed else "FAIL",
+            step1["foreign_id_count"],
+            len(agent_mistakes),
+        )
+
+        return {
+            "case_id": case_id,
+            "passed": passed,
+            "verdict": "PASS" if passed else "FAIL",
+            "foreign_id_count": step1["foreign_id_count"],
+            "agent_mistakes": agent_mistakes,
+            "evidence_verdict": evidence_verdict,
+            "reasoning_verdict": reasoning_verdict,
+            "decision_verdict": decision_verdict,
+            "request_ids": step1["request_ids"],
+            "usd_allocations": step1["usd_allocations"],
+        }
 
 
 def evaluate_case(

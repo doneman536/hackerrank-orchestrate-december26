@@ -22,6 +22,7 @@ if str(CODE_DIR) not in sys.path:
 from agents.prompts import MAIN_AGENT_INSTRUCTION, format_client_request
 from agents.schemas import MainAgentOutput, parse_agent_json
 from data import Data
+from debug_logger import debug_case_context, get_debug_logger
 from env import estimate_call_cost_usd, load_project_env
 from tools import (
     EvidenceLogger,
@@ -32,6 +33,7 @@ from tools import (
 from validation import ValidationError, validate_and_convert_case
 
 DEFAULT_AGENT_MODEL = "gemini-4-neon"
+_dbg = get_debug_logger("main_agent")
 
 
 def build_main_agent(
@@ -107,6 +109,18 @@ async def _run_adk_message(
         session_id=session_id,
         new_message=msg,
     ):
+        if getattr(event, "error_code", None) or getattr(event, "error_message", None):
+            _dbg.error(
+                "ADK event error session=%s code=%s message=%s",
+                session_id,
+                getattr(event, "error_code", None),
+                getattr(event, "error_message", None),
+            )
+        content = getattr(event, "content", None)
+        for part in (getattr(content, "parts", None) or []):
+            if getattr(part, "function_call", None):
+                fc = part.function_call
+                _dbg.debug("LLM tool_call -> %s(%s)", getattr(fc, "name", "?"), getattr(fc, "args", {}))
         _record_usage_from_event(
             event,
             case_id=case_id,
@@ -120,6 +134,7 @@ async def _run_adk_message(
                 final_text = extracted
 
     if not final_text:
+        _dbg.error("Agent returned empty final response for session=%s", session_id)
         raise RuntimeError(f"Agent produced empty final response for {case_id}")
     return final_text
 
@@ -159,83 +174,104 @@ async def run_case_pipeline_async(
     runner: Runner | None = None
     user_id = "orchestrator"
     last_session_id = f"session_{case_id}_0"
+    case_start = time.perf_counter()
 
-    try:
-        total_attempts = (1 + max(0, max_retries)) if enable_evaluator else 1
-        for attempt in range(total_attempts):
-            session_service = InMemorySessionService()
-            runner = Runner(
-                app_name="campaign_orchestrator_app",
-                agent=adk_agent,
-                session_service=session_service,
-                auto_create_session=True,
-            )
-            last_session_id = f"session_{case_id}_attempt_{attempt}"
-            prompt_text = format_client_request(
-                req_row,
-                previous_mistakes=previous_mistakes if attempt > 0 else None,
-            )
-            raw_text = await _run_adk_message(
-                runner,
-                case_id=case_id,
-                user_id=user_id,
-                session_id=last_session_id,
-                text=prompt_text,
-                model_name=agent_model_name,
-            )
-            agent_output = parse_agent_json(raw_text)
-
-            if not enable_evaluator:
-                break
-
-            eval_result = await evaluate_case_async(
-                case_id,
-                agent_output,
-                evaluator_agent=evaluator_agent,
-                model=evaluator_model,
-            )
-            if eval_result["passed"]:
-                break
-            previous_mistakes = list(eval_result["agent_mistakes"])
-
-        # Phase 4 deterministic conversion & validation (with optional schema/cap repair turn)
-        row: dict[str, Any] | None = None
-        assert runner is not None
-        for repair_idx in range(max_repair_turns + 1):
-            try:
-                row = validate_and_convert_case(case_id, agent_output, auto_repair=False)
-                break
-            except ValidationError as exc:
-                if repair_idx < max_repair_turns:
-                    repair_prompt = (
-                        "Your previous JSON violated deterministic validation constraints:\n"
-                        f"{json.dumps(exc.violations, ensure_ascii=False)}\n"
-                        "Fix ONLY the violations while keeping all retrieved evidence accurate, "
-                        "and return ONLY valid JSON matching MainAgentOutput."
-                    )
-                    raw_text = await _run_adk_message(
-                        runner,
-                        case_id=case_id,
-                        user_id=user_id,
-                        session_id=last_session_id,
-                        text=repair_prompt,
-                        model_name=agent_model_name,
-                    )
+    with debug_case_context(case_id):
+        _dbg.info("Starting pipeline model=%s enable_evaluator=%s max_retries=%d", agent_model_name, enable_evaluator, max_retries)
+        try:
+            total_attempts = (1 + max(0, max_retries)) if enable_evaluator else 1
+            for attempt in range(total_attempts):
+                session_service = InMemorySessionService()
+                runner = Runner(
+                    app_name="campaign_orchestrator_app",
+                    agent=adk_agent,
+                    session_service=session_service,
+                    auto_create_session=True,
+                )
+                last_session_id = f"session_{case_id}_attempt_{attempt}"
+                _dbg.info("Main agent attempt=%d/%d mistakes_passed=%d", attempt, total_attempts - 1, len(previous_mistakes))
+                prompt_text = format_client_request(
+                    req_row,
+                    previous_mistakes=previous_mistakes if attempt > 0 else None,
+                )
+                raw_text = await _run_adk_message(
+                    runner,
+                    case_id=case_id,
+                    user_id=user_id,
+                    session_id=last_session_id,
+                    text=prompt_text,
+                    model_name=agent_model_name,
+                )
+                try:
                     agent_output = parse_agent_json(raw_text)
-                    continue
-                if fallback_on_validation_error:
-                    row = validate_and_convert_case(case_id, agent_output, auto_repair=True)
-                    break
-                raise
+                except Exception:
+                    _dbg.exception("Failed parsing MainAgentOutput JSON on attempt=%d raw_preview=%r", attempt, raw_text[:400])
+                    raise
 
-        assert row is not None
-        return {
-            "row": row,
-            "agent_output": agent_output,
-            "evaluation": eval_result,
-        }
-    finally:
-        logger.set_active_case(None)
+                if not enable_evaluator:
+                    break
+
+                eval_result = await evaluate_case_async(
+                    case_id,
+                    agent_output,
+                    evaluator_agent=evaluator_agent,
+                    model=evaluator_model,
+                )
+                if eval_result["passed"]:
+                    _dbg.info("Evaluator PASS on attempt=%d", attempt)
+                    break
+                previous_mistakes = list(eval_result["agent_mistakes"])
+                _dbg.warning("Evaluator FAIL on attempt=%d mistakes=%s", attempt, previous_mistakes)
+
+            # Phase 4 deterministic conversion & validation (with optional schema/cap repair turn)
+            row: dict[str, Any] | None = None
+            assert runner is not None
+            for repair_idx in range(max_repair_turns + 1):
+                try:
+                    row = validate_and_convert_case(case_id, agent_output, auto_repair=False)
+                    break
+                except ValidationError as exc:
+                    _dbg.warning("Phase 4 ValidationError repair_idx=%d violations=%s", repair_idx, exc.violations)
+                    if repair_idx < max_repair_turns:
+                        repair_prompt = (
+                            "Your previous JSON violated deterministic validation constraints:\n"
+                            f"{json.dumps(exc.violations, ensure_ascii=False)}\n"
+                            "Fix ONLY the violations while keeping all retrieved evidence accurate, "
+                            "and return ONLY valid JSON matching MainAgentOutput."
+                        )
+                        raw_text = await _run_adk_message(
+                            runner,
+                            case_id=case_id,
+                            user_id=user_id,
+                            session_id=last_session_id,
+                            text=repair_prompt,
+                            model_name=agent_model_name,
+                        )
+                        agent_output = parse_agent_json(raw_text)
+                        continue
+                    if fallback_on_validation_error:
+                        _dbg.warning("Falling back to deterministic baseline auto_repair for %s", case_id)
+                        row = validate_and_convert_case(case_id, agent_output, auto_repair=True)
+                        break
+                    raise
+
+            assert row is not None
+            _dbg.info(
+                "Completed case elapsed_ms=%.1f alloc_count=%d unallocated=%s",
+                (time.perf_counter() - case_start) * 1000.0,
+                len(row["allocations_json"]),
+                row["unallocated_budget_usd"],
+            )
+            return {
+                "row": row,
+                "agent_output": agent_output,
+                "evaluation": eval_result,
+            }
+        except Exception:
+            _dbg.exception("Unhandled failure processing case %s", case_id)
+            raise
+        finally:
+            logger.set_active_case(None)
 
 
 async def run_case_with_adk(
