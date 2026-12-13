@@ -1,0 +1,2 @@
+markdown-it-py==4.3.0
+pandas==3.1.2
