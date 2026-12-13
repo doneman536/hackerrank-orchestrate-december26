@@ -1,9 +1,10 @@
-"""Google ADK 2.16.1 Main Orchestrator Agent wiring and single-case execution runner."""
+"""Google ADK 2.16.1 Main Orchestrator Agent wiring, evaluator retry loop, and execution runner."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -21,6 +22,7 @@ if str(CODE_DIR) not in sys.path:
 from agents.prompts import MAIN_AGENT_INSTRUCTION, format_client_request
 from agents.schemas import MainAgentOutput, parse_agent_json
 from data import Data
+from env import estimate_call_cost_usd, load_project_env
 from tools import (
     EvidenceLogger,
     campaign_brief_tool,
@@ -29,18 +31,20 @@ from tools import (
 )
 from validation import ValidationError, validate_and_convert_case
 
-DEFAULT_AGENT_MODEL = "gemini-2.5-pro"
+DEFAULT_AGENT_MODEL = "gemini-4-neon"
 
 
 def build_main_agent(
     *,
-    model: str = DEFAULT_AGENT_MODEL,
+    model: str | None = None,
     name: str = "campaign_orchestrator",
 ) -> LlmAgent:
     """Construct the Google ADK LlmAgent wired with all 3 campaign/performance/media tools."""
+    load_project_env()
+    resolved_model = model or os.environ.get("MAIN_AGENT_MODEL") or DEFAULT_AGENT_MODEL
     return LlmAgent(
         name=name,
-        model=model,
+        model=resolved_model,
         instruction=MAIN_AGENT_INSTRUCTION,
         tools=[
             campaign_brief_tool,
@@ -71,6 +75,7 @@ def _record_usage_from_event(event: Any, *, case_id: str, model: str, latency_ms
         input_tokens=in_tok,
         output_tokens=out_tok,
         cached_input_tokens=cached_tok,
+        estimated_cost_usd=estimate_call_cost_usd(model, in_tok, out_tok, cached_tok),
         latency_ms=latency_ms,
     )
 
@@ -119,15 +124,20 @@ async def _run_adk_message(
     return final_text
 
 
-async def run_case_with_adk(
+async def run_case_pipeline_async(
     case_id: str,
     *,
-    model: str = DEFAULT_AGENT_MODEL,
+    model: str | None = None,
+    evaluator_model: str | None = None,
     agent: LlmAgent | None = None,
+    evaluator_agent: LlmAgent | None = None,
+    max_retries: int = 2,
     max_repair_turns: int = 1,
     fallback_on_validation_error: bool = True,
+    enable_evaluator: bool = True,
 ) -> dict[str, Any]:
-    """Run one case through the Main ADK Agent, validate deterministically, and convert to output.csv row."""
+    """Run main_agent -> evaluate_case (up to max_retries=2 with <previous_mistakes>) -> Phase 4 validation."""
+    load_project_env()
     data = Data()
     req_df = data.get_requests()
     matched = req_df[req_df["case_id"] == case_id]
@@ -136,35 +146,67 @@ async def run_case_with_adk(
     req_row = matched.iloc[0].to_dict()
 
     adk_agent = agent or build_main_agent(model=model)
-    session_service = InMemorySessionService()
-    runner = Runner(
-        app_name="campaign_orchestrator_app",
-        agent=adk_agent,
-        session_service=session_service,
-        auto_create_session=True,
-    )
-    session_id = f"session_{case_id}"
-    user_id = "orchestrator"
+    agent_model_name = str(getattr(adk_agent, "model", None) or model or DEFAULT_AGENT_MODEL)
+
+    if enable_evaluator:
+        from evaluation.evaluator_agent import evaluate_case_async
 
     logger = EvidenceLogger()
     logger.set_active_case(case_id)
-    try:
-        prompt_text = format_client_request(req_row)
-        raw_text = await _run_adk_message(
-            runner,
-            case_id=case_id,
-            user_id=user_id,
-            session_id=session_id,
-            text=prompt_text,
-            model_name=model,
-        )
-        agent_output = parse_agent_json(raw_text)
+    previous_mistakes: list[str] = []
+    agent_output: dict[str, Any] = {}
+    eval_result: dict[str, Any] | None = None
+    runner: Runner | None = None
+    user_id = "orchestrator"
+    last_session_id = f"session_{case_id}_0"
 
-        for attempt in range(max_repair_turns + 1):
+    try:
+        total_attempts = (1 + max(0, max_retries)) if enable_evaluator else 1
+        for attempt in range(total_attempts):
+            session_service = InMemorySessionService()
+            runner = Runner(
+                app_name="campaign_orchestrator_app",
+                agent=adk_agent,
+                session_service=session_service,
+                auto_create_session=True,
+            )
+            last_session_id = f"session_{case_id}_attempt_{attempt}"
+            prompt_text = format_client_request(
+                req_row,
+                previous_mistakes=previous_mistakes if attempt > 0 else None,
+            )
+            raw_text = await _run_adk_message(
+                runner,
+                case_id=case_id,
+                user_id=user_id,
+                session_id=last_session_id,
+                text=prompt_text,
+                model_name=agent_model_name,
+            )
+            agent_output = parse_agent_json(raw_text)
+
+            if not enable_evaluator:
+                break
+
+            eval_result = await evaluate_case_async(
+                case_id,
+                agent_output,
+                evaluator_agent=evaluator_agent,
+                model=evaluator_model,
+            )
+            if eval_result["passed"]:
+                break
+            previous_mistakes = list(eval_result["agent_mistakes"])
+
+        # Phase 4 deterministic conversion & validation (with optional schema/cap repair turn)
+        row: dict[str, Any] | None = None
+        assert runner is not None
+        for repair_idx in range(max_repair_turns + 1):
             try:
-                return validate_and_convert_case(case_id, agent_output, auto_repair=False)
+                row = validate_and_convert_case(case_id, agent_output, auto_repair=False)
+                break
             except ValidationError as exc:
-                if attempt < max_repair_turns:
+                if repair_idx < max_repair_turns:
                     repair_prompt = (
                         "Your previous JSON violated deterministic validation constraints:\n"
                         f"{json.dumps(exc.violations, ensure_ascii=False)}\n"
@@ -175,36 +217,77 @@ async def run_case_with_adk(
                         runner,
                         case_id=case_id,
                         user_id=user_id,
-                        session_id=session_id,
+                        session_id=last_session_id,
                         text=repair_prompt,
-                        model_name=model,
+                        model_name=agent_model_name,
                     )
                     agent_output = parse_agent_json(raw_text)
                     continue
                 if fallback_on_validation_error:
-                    return validate_and_convert_case(case_id, agent_output, auto_repair=True)
+                    row = validate_and_convert_case(case_id, agent_output, auto_repair=True)
+                    break
                 raise
+
+        assert row is not None
+        return {
+            "row": row,
+            "agent_output": agent_output,
+            "evaluation": eval_result,
+        }
     finally:
         logger.set_active_case(None)
 
-    raise RuntimeError(f"Unreachable state in run_case_with_adk for {case_id}")
+
+async def run_case_with_adk(
+    case_id: str,
+    *,
+    model: str | None = None,
+    evaluator_model: str | None = None,
+    agent: LlmAgent | None = None,
+    evaluator_agent: LlmAgent | None = None,
+    max_retries: int = 2,
+    max_repair_turns: int = 1,
+    fallback_on_validation_error: bool = True,
+    enable_evaluator: bool = True,
+) -> dict[str, Any]:
+    """Run one case through the Main ADK Agent, Evaluator, and Phase 4 converter, returning the CSV row."""
+    outcome = await run_case_pipeline_async(
+        case_id,
+        model=model,
+        evaluator_model=evaluator_model,
+        agent=agent,
+        evaluator_agent=evaluator_agent,
+        max_retries=max_retries,
+        max_repair_turns=max_repair_turns,
+        fallback_on_validation_error=fallback_on_validation_error,
+        enable_evaluator=enable_evaluator,
+    )
+    return outcome["row"]
 
 
 def run_case(
     case_id: str,
     *,
-    model: str = DEFAULT_AGENT_MODEL,
+    model: str | None = None,
+    evaluator_model: str | None = None,
     agent: LlmAgent | None = None,
+    evaluator_agent: LlmAgent | None = None,
+    max_retries: int = 2,
     max_repair_turns: int = 1,
     fallback_on_validation_error: bool = True,
+    enable_evaluator: bool = True,
 ) -> dict[str, Any]:
     """Synchronous convenience wrapper around run_case_with_adk."""
     return asyncio.run(
         run_case_with_adk(
             case_id,
             model=model,
+            evaluator_model=evaluator_model,
             agent=agent,
+            evaluator_agent=evaluator_agent,
+            max_retries=max_retries,
             max_repair_turns=max_repair_turns,
             fallback_on_validation_error=fallback_on_validation_error,
+            enable_evaluator=enable_evaluator,
         )
     )

@@ -4,6 +4,7 @@ from agents.main_agent import (
     DEFAULT_AGENT_MODEL,
     build_main_agent,
     run_case,
+    run_case_pipeline_async,
     run_case_with_adk,
 )
 from agents.prompts import MAIN_AGENT_INSTRUCTION, format_client_request
@@ -18,5 +19,6 @@ __all__ = [
     "format_client_request",
     "parse_agent_json",
     "run_case",
+    "run_case_pipeline_async",
     "run_case_with_adk",
 ]

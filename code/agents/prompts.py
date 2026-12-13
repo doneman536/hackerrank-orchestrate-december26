@@ -85,11 +85,26 @@ def _clean_scalar(value: Any) -> Any:
     return value
 
 
-def format_client_request(request_row: dict[str, Any]) -> str:
-    """Isolate request fields inside explicit <client_request> boundary tags."""
+def format_client_request(
+    request_row: dict[str, Any],
+    *,
+    previous_mistakes: list[str] | None = None,
+) -> str:
+    """Isolate request fields inside <client_request> tags, appending <previous_mistakes> on retries."""
     payload = {field: _clean_scalar(request_row.get(field)) for field in REQUEST_FIELDS}
-    return (
+    prompt = (
         "<client_request>\n"
         f"{json.dumps(payload, ensure_ascii=False, indent=2)}\n"
         "</client_request>"
     )
+    if previous_mistakes:
+        bullets = "\n".join(f"- {item}" for item in previous_mistakes if str(item).strip())
+        if bullets:
+            prompt += (
+                "\n\n<previous_mistakes>\n"
+                f"{bullets}\n"
+                "</previous_mistakes>\n"
+                "Fix every mistake listed above, gather any missing tool evidence, "
+                "and return ONLY valid JSON matching MainAgentOutput."
+            )
+    return prompt

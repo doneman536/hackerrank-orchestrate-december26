@@ -282,8 +282,9 @@ class TestPhase3AndPhase4(unittest.TestCase):
     def test_phase3_adk_agent_wiring_and_repair_loop(self) -> None:
         """Verify build_main_agent(), prompt wrapping, JSON parsing, and 1-turn repair in run_case_with_adk."""
         Data(SAMPLE_REQUESTS_PATH)
-        agent = build_main_agent(model="gemini-2.5-pro")
+        agent = build_main_agent()
         self.assertEqual(agent.name, "campaign_orchestrator")
+        self.assertEqual(agent.model, "gemini-4-neon")
         self.assertIs(agent.output_schema, MainAgentOutput)
         self.assertEqual(
             [fn.__name__ for fn in agent.tools],
@@ -343,7 +344,9 @@ class TestPhase3AndPhase4(unittest.TestCase):
             )
 
         with patch("agents.main_agent.Runner.run_async", fake_run_async):
-            result = asyncio.run(run_case_with_adk("case_01", agent=agent, max_repair_turns=1))
+            result = asyncio.run(
+                run_case_with_adk("case_01", agent=agent, max_repair_turns=1, enable_evaluator=False)
+            )
 
         self.assertEqual(len(turn_prompts), 2)
         self.assertIn("disallowed", turn_prompts[1])

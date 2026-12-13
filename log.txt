@@ -566,3 +566,25 @@ Context:
 tool=Google Antigravity
 model=Gemini 4 Hydrogen (XHigh; exact internal model ID unavailable)
 branch=main; worktree=/Users/kaif/Desktop/HackerRank/hackerrank-orchestrate-december26 (main); parent_agent=none; files=code/agents/__init__.py, code/agents/main_agent.py, code/agents/prompts.py, code/agents/schemas.py, code/validation/__init__.py, code/validation/csv_writer.py, code/validation/metrics_engine.py, code/validation/post_validator.py, code/tests/test4_validation.py, log.txt
+
+## [2026-12-13T16:40:49+05:30] Implement Two-Stage Evaluator, ADK Retry Loop, .env Wiring, and Final Reports
+
+User Prompt:
+Implement the two-stage per-case Evaluator and final report generators in `code/evaluation/` integrated with `Data()`, `EvidenceLogger()`, the Main Agent retry loop (`max_retries = 2` with `<previous_mistakes>`), and Phase 4 (`code/validation/`), using Google ADK for the evaluator too, `main agent model :- gemini-4-neon`, `evaluator :- gemini-4-hydrogen`, loading `GEMINI_API_KEY` from `.env`, plus unit tests in `code/tests/test5_evaluator.py`.
+
+Agent Response Summary:
+Implemented the two-stage Evaluator (`code/evaluation/deterministic_checks.py` and `code/evaluation/evaluator_agent.py`), report generators & CLI (`code/evaluation/main.py`, `code/evaluation/__init__.py`, `code/main.py`), `.env` loader (`code/env.py`), and `max_retries = 2` ADK retry loop in `code/agents/main_agent.py` with `<previous_mistakes>...</previous_mistakes>` feedback (`code/agents/prompts.py`), setting `gemini-4-neon` for the Main Agent and `gemini-4-hydrogen` for `evaluator_judge`. Verified all five unit test suites (`test5_evaluator.py`, `test4_validation.py`, `test1.py`, `test2_tools.py`, `test3_media.py`) pass.
+
+Actions:
+- Checked `plan/05_logger_phase.md`, `plan/06_evaluator_phase.md`, and verified `gemini-4-neon` and `gemini-4-hydrogen` resolve cleanly via `google-adk==2.16.1` (`Gemini.supported_models()`, `SetModelResponseTool`, and `GEMINI_API_KEY` client env support).
+- Added `code/env.py` loading `.env` (`GEMINI_API_KEY`, `MAIN_AGENT_MODEL`, `EVALUATOR_MODEL`, `ORCHESTRATE_MODEL_PRICES`) across workspace/parent/code `.env` paths without overriding shell vars or instantiating `Data()` prematurely.
+- Created `code/evaluation/deterministic_checks.py` implementing Step 1 ordered prefix parsing (`case_`, `campaign_`, `scope_`, `delivery_`, `ad-limit_`, `ad_`, `ab-test_`, `outcome-report_`, `secondary-report_`, `video-segment_`, `media/`), cross-checking `EvidenceLogger` and `Data()`, aggregating invalid/foreign/unretrieved citations into `"{foreign_id_count} mistakes have been made..."` with zero ID leakage, checking budget/cap/eligibility/guardrail/retrieval sanity, and building `usd_allocations`.
+- Created `code/evaluation/evaluator_agent.py` implementing Google ADK `evaluator_judge` (`gemini-4-hydrogen`, `EvaluatorJudgeOutput`), enforcing `passed = (internal_score >= 85) and (len(agent_mistakes) == 0)` without exposing internal scores/percentages (`sanitize_no_score_leak`), and recording token usage into `EvidenceLogger`.
+- Updated `code/agents/main_agent.py` (`DEFAULT_AGENT_MODEL = "gemini-4-neon"`, `run_case_pipeline_async` with `max_retries = 2` `<previous_mistakes>` loop before Phase 4 formatting), `code/agents/prompts.py`, `code/evaluation/main.py` (`generate_evaluation_report`, `generate_usage_report`, `run_evaluation_pipeline`), and `code/main.py`.
+- Created `code/tests/test5_evaluator.py` (and updated `code/tests/test4_validation.py`), ran `test5_evaluator.py` (`Ran 4 tests in 0.219s OK`), `test4_validation.py` (`Ran 4 tests in 0.342s OK`), `test1.py` (`Total campaigns: 30`), `test2_tools.py` (`Verified 500 cases: 1000 logged tool calls, 0 errors`, `ALL TOOL TESTS PASSED!`), and `test3_media.py` (`Ran 5 tests in 2.962s OK`).
+- Appended this turn to `log.txt` and verified its formatting.
+
+Context:
+tool=Google Antigravity
+model=Gemini 4 Hydrogen (XHigh; exact internal model ID unavailable)
+branch=main; worktree=/Users/kaif/Desktop/HackerRank/hackerrank-orchestrate-december26 (main); parent_agent=none; files=code/env.py, code/main.py, code/agents/__init__.py, code/agents/main_agent.py, code/agents/prompts.py, code/evaluation/__init__.py, code/evaluation/deterministic_checks.py, code/evaluation/evaluator_agent.py, code/evaluation/main.py, code/tests/test4_validation.py, code/tests/test5_evaluator.py, log.txt
