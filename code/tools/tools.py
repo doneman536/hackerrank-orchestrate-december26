@@ -16,6 +16,7 @@ if str(CODE_DIR) not in sys.path:
 
 from data import Data
 from tools.logger import EvidenceLogger, LOG_BUCKETS
+from tools.media_processor import MediaAnalysisError, get_media_processor
 
 
 def _empty_id_buckets() -> dict[str, list[str]]:
@@ -32,6 +33,11 @@ def _collect_ids_from_response(tool_name: str, response: dict[str, Any]) -> dict
         cid = response.get("campaign_id")
         if cid:
             ids["campaigns"].append(cid)
+        return ids
+
+    if tool_name == "inspect_media_tool":
+        for media_path in response.get("assets", {}):
+            ids["media_paths"].append(media_path)
         return ids
 
     for scope_id, scope_data in response.get("scopes", {}).items():
@@ -100,6 +106,19 @@ def logged_tool(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, An
         finally:
             latency_ms = (perf_counter() - started) * 1000.0
             ids_by_table = _collect_ids_from_response(fn.__name__, response) if error is None else _empty_id_buckets()
+            extra: dict[str, Any] | None = None
+            if fn.__name__ == "inspect_media_tool":
+                item_errors = response.get("errors", {}) if isinstance(response, dict) else {}
+                if error is None and not response.get("assets") and item_errors:
+                    error = "; ".join(f"{k}: {v}" for k, v in item_errors.items())
+                extra = {
+                    "case_id": case_id,
+                    "media_paths": list(response.get("assets", {}).keys()) if isinstance(response, dict) else [],
+                    "part_count": len(response.get("part_manifest", [])) if isinstance(response, dict) else 0,
+                }
+                if item_errors:
+                    extra["item_errors"] = item_errors
+
             logger.record_tool_call(
                 request_id=request_id,
                 response_id=response_id,
@@ -109,6 +128,7 @@ def logged_tool(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, An
                 returned_ids_by_table=ids_by_table,
                 latency_ms=latency_ms,
                 error=error,
+                extra=extra,
             )
 
     return wrapper
@@ -601,4 +621,64 @@ def inspect_performance_metrics(
 
         result["peer_benchmarks"] = peer_benchmarks
 
+    return result
+
+
+@logged_tool
+def inspect_media_tool(
+    case_id: str,
+    media_paths: list[str],
+) -> dict[str, Any]:
+    """Return image/video metadata and Google ADK multimodal Parts directly to the main agent."""
+    requests_df = Data().get_requests()
+    matched = requests_df[requests_df["case_id"] == case_id]
+    if matched.empty:
+        return {"error": f"Unknown case_id '{case_id}'."}
+
+    deduped_paths: list[str] = []
+    seen_raw: set[str] = set()
+    for raw in media_paths:
+        key = raw.strip() if isinstance(raw, str) else str(raw)
+        if key not in seen_raw:
+            seen_raw.add(key)
+            deduped_paths.append(raw)
+
+    processor = get_media_processor()
+    assets: dict[str, dict[str, Any]] = {}
+    part_manifest: list[dict[str, Any]] = []
+    media_parts: list[Any] = []
+    errors: dict[str, str] = {}
+
+    for raw_path in deduped_paths:
+        try:
+            norm_path, asset_meta, manifest_entries, parts, err = processor.prepare_asset(
+                case_id=case_id,
+                raw_path=raw_path,
+                start_part_index=len(media_parts),
+            )
+        except MediaAnalysisError as exc:
+            errors[str(raw_path)] = str(exc)
+            continue
+        except Exception as exc:
+            errors[str(raw_path)] = f"{type(exc).__name__}: {exc}"
+            continue
+
+        if err or norm_path is None or asset_meta is None:
+            errors[str(raw_path)] = err or "Failed to extract media asset"
+            continue
+
+        if norm_path not in assets:
+            assets[norm_path] = asset_meta
+            part_manifest.extend(manifest_entries)
+            media_parts.extend(parts)
+
+    result: dict[str, Any] = {
+        "case_id": case_id,
+        "assets": assets,
+        "part_manifest": part_manifest,
+        "errors": errors,
+    }
+    if media_parts:
+        # Top-level depth-1 list of google.genai.types.Part objects: ADK moves these into FunctionResponse.parts.
+        result["media_parts"] = media_parts
     return result

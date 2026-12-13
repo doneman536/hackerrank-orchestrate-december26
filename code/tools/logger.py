@@ -1,4 +1,4 @@
-"""Singleton evidence and tool-call logger for agent tool invocations."""
+"""Singleton evidence, tool-call, and model-usage logger for agent invocations."""
 
 from __future__ import annotations
 
@@ -14,11 +14,12 @@ LOG_BUCKETS = (
     "outcome_reports",
     "secondary_reports",
     "video_segment_metrics",
+    "media_paths",
 )
 
 
 class EvidenceLogger:
-    """Singleton logger tracking structured tool events and per-case returned record IDs."""
+    """Singleton logger tracking structured tool events, model usage, and per-case returned IDs."""
 
     _instance: EvidenceLogger | None = None
 
@@ -33,6 +34,7 @@ class EvidenceLogger:
             return
         self.logs: dict[str, dict[str, list[str]]] = {}
         self.events: list[dict[str, Any]] = []
+        self.model_calls: list[dict[str, Any]] = []
         self.active_case_id: str | None = None
         self._seq: int = 0
         self._initialized = True
@@ -40,7 +42,12 @@ class EvidenceLogger:
     @classmethod
     def reset(cls) -> None:
         """Reset singleton state (intended for tests and fresh runs)."""
-        cls._instance = None
+        if cls._instance is not None:
+            cls._instance.logs = {}
+            cls._instance.events = []
+            cls._instance.model_calls = []
+            cls._instance.active_case_id = None
+            cls._instance._seq = 0
 
     def set_active_case(self, case_id: str | None) -> None:
         """Bind subsequent non-case-parameterized tool calls (e.g. campaign_brief_tool) to case_id."""
@@ -62,6 +69,41 @@ class EvidenceLogger:
             if item and item not in target:
                 target.append(item)
 
+    def record_model_call(
+        self,
+        *,
+        case_id: str | None,
+        agent_role: str,
+        provider: str,
+        model: str,
+        operation: str,
+        input_tokens: int,
+        output_tokens: int,
+        cached_input_tokens: int = 0,
+        estimated_cost_usd: float | None = None,
+        latency_ms: float = 0.0,
+        media_path: str | None = None,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        """Record one LLM invocation with token and optional cost accounting."""
+        entry = {
+            "case_id": case_id or self.active_case_id,
+            "agent_role": agent_role,
+            "provider": provider,
+            "model": model,
+            "operation": operation,
+            "media_path": media_path,
+            "input_tokens": int(input_tokens),
+            "cached_input_tokens": int(cached_input_tokens),
+            "output_tokens": int(output_tokens),
+            "total_tokens": int(input_tokens) + int(output_tokens),
+            "estimated_cost_usd": estimated_cost_usd,
+            "latency_ms": round(latency_ms, 3),
+            "error": error,
+        }
+        self.model_calls.append(entry)
+        return entry
+
     def record_tool_call(
         self,
         *,
@@ -73,6 +115,7 @@ class EvidenceLogger:
         returned_ids_by_table: dict[str, list[str]],
         latency_ms: float,
         error: str | None,
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Record one structured tool event and append returned IDs to per-case logs before returning."""
         flat_ids: list[str] = []
@@ -87,7 +130,7 @@ class EvidenceLogger:
             for bucket in LOG_BUCKETS:
                 self._append_unique(case_bucket[bucket], returned_ids_by_table.get(bucket, []))
 
-        event = {
+        event: dict[str, Any] = {
             "request_id": request_id,
             "response_id": response_id,
             "tool_name": tool_name,
@@ -96,6 +139,8 @@ class EvidenceLogger:
             "latency_ms": round(latency_ms, 3),
             "error": error,
         }
+        if extra:
+            event.update(extra)
         self.events.append(event)
         return event
 
@@ -110,3 +155,9 @@ class EvidenceLogger:
         if tool_name is not None:
             return [event for event in self.events if event["tool_name"] == tool_name]
         return list(self.events)
+
+    def get_model_calls(self, case_id: str | None = None) -> list[dict[str, Any]]:
+        """Return recorded LLM calls, optionally filtered by case_id."""
+        if case_id is not None:
+            return [call for call in self.model_calls if call["case_id"] == case_id]
+        return list(self.model_calls)
