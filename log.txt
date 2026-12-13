@@ -464,3 +464,44 @@ Context:
 tool=Google Antigravity
 model=Gemini 4 Hydrogen (XHigh)
 branch=main; worktree=/Users/kaif/Desktop/HackerRank/hackerrank-orchestrate-december26 (main); parent_agent=none; files=code/data.py, code/tests/test1.py, log.txt
+
+## [2026-12-13T15:08:02+05:30] Implement deterministic campaign_brief_tool, inspect_performance_metrics, and singleton EvidenceLogger
+
+User Prompt:
+Implement Tool 1 (`campaign_brief_tool`) and Tool 2 (`inspect_performance_metrics`) in `code/tools/` backed by the existing singleton `Data` class in `code/data.py`. Both tools are 100% deterministic Python + SQLite (zero AI calls). Follow all requirements below:
+[...Shared Requirements, Tool 1 & Tool 2 strict Rules 1-9, singleton per-case EvidenceLogger, Google ADK tool compatibility, 2 tools and 1 logger without modifying data.py...]
+
+Agent Response Summary:
+Implemented the singleton `EvidenceLogger` (`code/tools/logger.py`), the two Google ADK-compatible deterministic tools (`campaign_brief_tool` and `inspect_performance_metrics` in `code/tools/tools.py`, exported via `code/tools/__init__.py`), and `code/tests/test2_tools.py`, without modifying `code/data.py` or `dataset/`. Verified Google ADK runtime signatures, `as_of` cutoff enforcement, strict rule compliance, JSON safety, and logger tracking across both sample edge cases and all 500 scored requests.
+
+Actions:
+- Inspected `code/data.py` and verified `video_segment_metrics` timestamp shapes, `ab_tests` mixed-eligibility spans (`ab-test_52`, `219`, `541`, `596`), peer `outcome_reports`/`secondary_reports` schemas, and pandas `NaN` / scalar types.
+- Created `code/tools/logger.py` implementing singleton `EvidenceLogger` with `logs` keyed by `case_id` -> table ID arrays (`campaigns`, `scopes`, `deliveries`, `ads`, `ad_limits`, `ab_tests`, `outcome_reports`, `secondary_reports`, `video_segment_metrics`), appending returned IDs only right before returning, plus `events` emitting `{request_id, response_id, tool_name, args, returned_source_ids, latency_ms, error}`.
+- Created `code/tools/tools.py` and `code/tools/__init__.py` implementing `@logged_tool` (preserving exact function signatures and runtime type annotations for Google ADK), `campaign_brief_tool`, and `inspect_performance_metrics` following Rules 1–9 strictly (including `Decimal`-exact guardrail checks, latest `reported_on <= as_of` snapshots, `is_active_on_as_of`, optional funnel/ineligible/ad-copy/video-segment/peer slices).
+- Created and ran `code/tests/test2_tools.py` and re-ran `code/tests/test1.py` via `.venv/bin/python`: verified 500 scored cases (1,000 tool calls, 0 errors), sample `case_19`, and edge cases (`case_50`, `case_62`, `case_164`, `case_190`, `case_236`).
+- Appended this turn to `log.txt` and verified its formatting.
+
+Context:
+tool=Google Antigravity
+model=Gemini 4 Hydrogen (XHigh)
+branch=main; worktree=/Users/kaif/Desktop/HackerRank/hackerrank-orchestrate-december26 (main); parent_agent=none; files=code/tools/logger.py, code/tools/tools.py, code/tools/__init__.py, code/tests/test2_tools.py, log.txt
+
+## [2026-12-13T15:24:51+05:30] Add case_id tracking to campaign_brief_tool on success calls only
+
+User Prompt:
+A small fix in the case_id to campaign_brief_tool keeping track either agent asked for the campaign details or not 
+logger will log in the campaign_id as passed one on success calls only 
+
+Agent Response Summary:
+Added optional `case_id: str | None = None` to `campaign_brief_tool` in `code/tools/tools.py` and updated `logged_tool` to extract `case_id` from any tool's arguments, ensuring `EvidenceLogger.logs[case_id]["campaigns"]` records the requested `campaign_id` on successful calls only while remaining `[]` if the agent did not call the brief tool or if the call returned an error. Updated and ran `code/tests/test2_tools.py` and `code/tests/test1.py` (all passed).
+
+Actions:
+- Read `code/tools/tools.py`, `code/tools/logger.py`, and `code/tests/test2_tools.py` (preserving existing `_build_secondary_map` and peer field additions).
+- Updated `logged_tool` and `campaign_brief_tool(campaign_id: str, case_id: str | None = None)` in `code/tools/tools.py` so `case_id` is passed to `EvidenceLogger.record_tool_call`, logging `campaign_id` under `logs[case_id]["campaigns"]` only when `error is None`.
+- Updated `code/tests/test2_tools.py` to test direct `case_id` logging on success, no logging on invalid `campaign_id`, empty `campaigns` list when `campaign_brief_tool` is not called, and full 500-case verification (`1000 logged tool calls, 0 errors`).
+- Re-ran `test1.py` and `test2_tools.py` via `.venv/bin/python` (both exited 0) and appended this turn to `log.txt`.
+
+Context:
+tool=Google Antigravity
+model=Gemini 4 Hydrogen (XHigh)
+branch=main; worktree=/Users/kaif/Desktop/HackerRank/hackerrank-orchestrate-december26 (main); parent_agent=none; files=code/tools/tools.py, code/tests/test2_tools.py, log.txt
